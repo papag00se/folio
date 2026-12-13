@@ -13,6 +13,8 @@
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStorageInfo>
@@ -380,6 +382,50 @@ bool Backend::go(const QString &path, bool record, Arrival arrival, const QStrin
     emit pathChanged();
     emit placeChanged();
     return true;
+}
+
+bool Backend::runningAsRoot() const {
+    return geteuid() == 0;
+}
+
+bool Backend::openAsRoot(const QString &path) {
+    if (runningAsRoot())
+        return false;
+    // Neither pkexec nor sudo keeps the environment, and root has to draw on
+    // this user's display, so pass the session along. The theme and language
+    // are read from the user's home.
+    QStringList env;
+    for (const char *name : {"WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY", "HOME"})
+        if (qEnvironmentVariableIsSet(name))
+            env << QString::fromLatin1(name) + "=" + qEnvironmentVariable(name);
+    if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY"))
+        env << "QT_QPA_PLATFORM=wayland";
+    // What root writes (settings, bookmarks, trash, recent files, thumbnails)
+    // goes to root's own folders: files root made in the user's would stay
+    // theirs. Root's config folder borrows the user's Omarchy and font
+    // settings by link, so the window still looks and reads the same.
+    static const char *script =
+        "user_config=$1; shift\n"
+        "config=/root/.config; mkdir -p \"$config\"\n"
+        "for d in omarchy fontconfig; do\n"
+        "  [ -e \"$config/$d\" ] || [ -L \"$config/$d\" ] || ln -s \"$user_config/$d\" \"$config/$d\"\n"
+        "done\n"
+        "export XDG_CONFIG_HOME=$config XDG_DATA_HOME=/root/.local/share XDG_CACHE_HOME=/root/.cache\n"
+        "exec \"$@\"\n";
+    const QString userConfig = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    const QStringList command = QStringList{"sh", "-c", script, "sh", userConfig, "env"} + env
+                                + QStringList{QCoreApplication::applicationFilePath(),
+                                              path.isEmpty() ? QDir::homePath() : path};
+
+    // Omarchy's shell is the polkit agent, so pkexec asks in a dialog of its own.
+    if (!QStandardPaths::findExecutable("pkexec").isEmpty())
+        return QProcess::startDetached("pkexec", command);
+    // Without polkit, a terminal to type the password into.
+    if (!QStandardPaths::findExecutable("sudo").isEmpty())
+        for (const QString &terminal : {QStringLiteral("foot"), QStringLiteral("xdg-terminal-exec")})
+            if (!QStandardPaths::findExecutable(terminal).isEmpty())
+                return QProcess::startDetached(terminal, QStringList{"sudo"} + command);
+    return false;
 }
 
 void Backend::keepWorkingDirectory() {

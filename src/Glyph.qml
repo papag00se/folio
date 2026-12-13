@@ -82,6 +82,9 @@ Item {
         case "folder": return folderBox()
         case "back": return "M15 6l-6 6 6 6"
         case "forward": return "M9 6l6 6-6 6"
+        case "down": return "M6 9l6 6 6-6"
+        // A shield: what runs with a root's rights.
+        case "root": return "M12 3l7.5 3v5.5c0 4.5-3 7.8-7.5 9.5-4.5-1.7-7.5-5-7.5-9.5V6z"
         case "filter": return "M4 5h16l-6 7v6l-4 2v-8z"
         case "grid": return box(4, 4, 6, 6, r / 2) + box(14, 4, 6, 6, r / 2) + box(4, 14, 6, 6, r / 2) + box(14, 14, 6, 6, r / 2)
         case "list": return "M4 6h16M4 12h16M4 18h16"

@@ -65,6 +65,22 @@ Row {
         }
         background: null
     }
+    // Reopens Folio as root, in the folder shown: for folders the user can't
+    // open. Not offered in a file chooser, nor to root itself.
+    IconButton {
+        id: rootButton
+        quiet: true
+        glyphSize: 13
+        implicitWidth: buttons.buttonSize
+        implicitHeight: buttons.buttonSize
+        visible: !chooser && !buttons.pane.paneBackend.runningAsRoot()
+        glyph: "root"
+        text: qsTr("Open as root")
+        onClicked: {
+            if (!buttons.pane.paneBackend.openAsRoot(buttons.pane.paneBackend.path))
+                buttons.pane.paneBackend.showMessage(qsTr("Couldn't open as root"))
+        }
+    }
     // In a file chooser, the app's filters when it gives a choice of them:
     // a menu over the button, which names the one in use on hover.
     IconButton {

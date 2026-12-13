@@ -728,6 +728,117 @@ private slots:
         QCOMPARE(Mounter::folderFor("smb://nas/share"), QString());
     }
 
+    void sidebarSectionsFoldAndStayFolded()
+    {
+        QTemporaryDir home, config;
+        const auto settings = envGuard("XDG_CONFIG_HOME", config.path());
+        for (const char *dir : {"Alpha", "Beta", "Work/First"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+        Places places(home.path());
+        QCOMPARE(places.pin(home.filePath("Work/First")), QString());
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        Backend backend(home.path());
+        backend.navigate(home.path());
+        QTRY_COMPARE(backend.path(), home.path());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("places", &places);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("plugins", QVariantMap{
+            {"sections", QVariantList{}},
+            {"marks", QVariantMap{}},
+        });
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+
+        // A window with a sidebar, as the next launch would make.
+        auto open = [&]() {
+            auto component = std::make_unique<QQmlComponent>(&engine);
+            component->setData(R"(
+                import QtQuick
+                Window {
+                    width: 400; height: 600; visible: true
+                    Sidebar { id: sidebar; objectName: "sidebar"; anchors.fill: parent }
+                    function find(test) {
+                        const stack = [sidebar]
+                        while (stack.length > 0) {
+                            const item = stack.pop()
+                            if (test(item))
+                                return item
+                            stack.push(...item.children)
+                        }
+                        return null
+                    }
+                    function row(name) { return find(i => i.text === name && i.clicked) }
+                    function header(key) { return find(i => i.sectionKey === key) }
+                }
+            )", QUrl::fromLocalFile(sourceFolder() + "/SidebarFoldTest.qml"));
+            std::unique_ptr<QObject> root(component->create());
+            return std::make_pair(std::move(component), std::move(root));
+        };
+        auto find = [](QObject *root, const char *function, const QString &name) {
+            QVariant result;
+            QMetaObject::invokeMethod(root, function, Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, name));
+            return result.value<QQuickItem *>();
+        };
+
+        auto [component, root] = open();
+        QVERIFY2(root, qPrintable(component->errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QQuickItem *alpha = nullptr;
+        QTRY_VERIFY((alpha = find(root.get(), "row", "Alpha")) != nullptr);
+        QVERIFY(alpha->isVisible());
+
+        // The way to the filesystem's root sits first in Home, and opens it.
+        QQuickItem *slash = find(root.get(), "row", "/");
+        QVERIFY(slash);
+        QTRY_VERIFY(slash->isVisible() && slash->height() > 0);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          slash->mapToScene(QPointF(50, slash->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.path(), QStringLiteral("/"));
+
+        // The chevron at the end of Home's header folds Home's rows away, and
+        // leaves the other sections alone.
+        auto fold = [&](QObject *r, const char *key) {
+            QQuickItem *header = find(r, "header", key);
+            QVERIFY(header);
+            QTest::mouseClick(qobject_cast<QQuickWindow *>(r), Qt::LeftButton, Qt::NoModifier,
+                              header->mapToScene(QPointF(header->width() - 20, header->height() / 2)).toPoint());
+        };
+        fold(root.get(), "home");
+        QTRY_VERIFY(!alpha->isVisible());
+        QVERIFY(!slash->isVisible());
+        QQuickItem *first = find(root.get(), "row", "First");
+        QVERIFY(first && first->isVisible());
+
+        // The keyboard skips what's folded: down from the first row lands on Pinned's.
+        auto *sidebar = root->findChild<QQuickItem *>("sidebar");
+        QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
+        sidebar->setProperty("cursor", 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("pinnedAt").toInt());
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(sidebar->property("cursor").toInt(), sidebar->property("pinnedAt").toInt());
+
+        // It's remembered: the next window opens with Home still folded.
+        QCoreApplication::processEvents();
+        root.reset();
+        auto [secondComponent, second] = open();
+        QVERIFY2(second, qPrintable(secondComponent->errorString()));
+        QVERIFY(QTest::qWaitForWindowExposed(qobject_cast<QQuickWindow *>(second.get())));
+        QQuickItem *again = nullptr;
+        QTRY_VERIFY((again = find(second.get(), "row", "Alpha")) != nullptr);
+        QVERIFY(!again->isVisible());
+        QQuickItem *pinned = find(second.get(), "row", "First");
+        QVERIFY(pinned && pinned->isVisible());
+
+        // Clicking it again unfolds it.
+        fold(second.get(), "home");
+        QTRY_VERIFY(again->isVisible());
+    }
+
     void sidebarReordersPinsWithMouseAndKeyboard()
     {
         QTemporaryDir home;
@@ -1035,7 +1146,8 @@ private slots:
             // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
             //    verify neither reparents onto the Repeater delegate and both stay in bounds.
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            // Row 0 is the filesystem root, which has no menu; the first folder is row 1.
+            sidebar->setProperty("cursor", 1);
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeLoader->property("active").toBool());
             QPointer<QObject> placeMenu = placeLoader->property("item").value<QObject *>();
@@ -1081,7 +1193,7 @@ private slots:
             QCOMPARE(driveMenu->property("parent").value<QQuickItem *>(), driveLoader);
 
             // 3. Re-open both menus on the rebuilt rows via keyboard and right-click.
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", 1); // after the root's row
             QTest::keyClick(window, Qt::Key_Return, Qt::AltModifier);
             QTRY_VERIFY(placeMenu->property("visible").toBool());
             QCOMPARE(placeMenu->property("parent").value<QQuickItem *>(), placeLoader);
@@ -2518,7 +2630,7 @@ private slots:
             auto *sidebar = sideWin->findChild<QQuickItem *>("sidebar");
             QVERIFY(sidebar);
             QVERIFY(QMetaObject::invokeMethod(sidebar, "focusSidebar"));
-            sidebar->setProperty("cursor", 0);
+            sidebar->setProperty("cursor", 1); // row 0 is the filesystem root
 
             // Shift is still physically held when Shift+F10 opens PlaceMenu.
             sideWin->setProperty("shiftDown", true);

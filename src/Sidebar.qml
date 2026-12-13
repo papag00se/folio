@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import Folio 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -76,6 +77,52 @@ Rectangle {
         }
     }
 
+    // The sections folded away by their headers, kept between launches
+    // (~/.config/folio/folio.conf): "home", "pinned", "views", "devices" and
+    // "plugin:<id>", comma-separated.
+    Settings {
+        id: sidebarSettings
+        category: "sidebar"
+        property string collapsed: ""
+    }
+    readonly property var collapsedSections: sidebarSettings.collapsed.length > 0 ? sidebarSettings.collapsed.split(",") : []
+    function isCollapsed(key) { return key.length > 0 && collapsedSections.indexOf(key) >= 0 }
+    function toggleSection(key) {
+        const list = collapsedSections.filter(k => k !== key)
+        if (list.length === collapsedSections.length)
+            list.push(key)
+        sidebarSettings.collapsed = list.join(",")
+        // The keyboard leaves rows that just went out of sight.
+        if (hiddenRow(cursor)) {
+            step(1)
+            if (hiddenRow(cursor))
+                step(-1)
+        }
+    }
+    // Which section a row of `rows` belongs to.
+    function sectionOf(i) {
+        if (i < pinnedAt) return "home"
+        if (i < viewsAt) return "pinned"
+        if (i < devicesAt) return "views"
+        if (i < pluginsAt) return "devices"
+        let at = pluginsAt
+        for (const section of plugins.sections) {
+            at += sectionRows(section).length
+            if (i < at)
+                return "plugin:" + section.id
+        }
+        return ""
+    }
+    function hiddenRow(i) { return isCollapsed(sectionOf(i)) }
+    // Moves the keyboard to the next row that's showing, in a direction.
+    function step(direction) {
+        let i = cursor + direction
+        while (i >= 0 && i < rows.length && hiddenRow(i))
+            i += direction
+        if (i >= 0 && i < rows.length)
+            cursor = i
+    }
+
     // Something is being dragged over the sidebar (anywhere on it, rows
     // included), so the pin box shows.
     property int dropHovers: 0
@@ -83,8 +130,10 @@ Rectangle {
     // Each plugin section's rows, then the row for its view.
     function sectionRows(section) { return section.view ? section.rows.concat([section.view]) : section.rows }
     readonly property var pluginRows: plugins.sections.reduce((all, section) => all.concat(sectionRows(section)), [])
-    readonly property var rows: [].concat(places.places, places.pinned, places.views, places.devices, pluginRows)
-    readonly property int pinnedAt: places.places.length
+    // Home's folders, after the way to the filesystem's root.
+    readonly property var homeList: [{ name: "/", path: "/", icon: "drive" }].concat(places.places)
+    readonly property var rows: [].concat(homeList, places.pinned, places.views, places.devices, pluginRows)
+    readonly property int pinnedAt: homeList.length
     readonly property int viewsAt: pinnedAt + places.pinned.length
     readonly property int devicesAt: viewsAt + places.views.length
     readonly property int pluginsAt: devicesAt + places.devices.length
@@ -109,6 +158,11 @@ Rectangle {
             if (rows[i].root !== undefined ? inside(rows[i].root) : !!rows[i].path && rows[i].path === activePath)
                 at = i
         cursor = at
+        if (hiddenRow(cursor)) {
+            step(1)
+            if (hiddenRow(cursor))
+                step(-1)
+        }
         forceActiveFocus()
     }
     function activate(i) {
@@ -130,8 +184,8 @@ Rectangle {
             flick.contentY = column.y + y + item.height - flick.height + fade.height
     }
 
-    Keys.onUpPressed: cursor = Math.max(0, cursor - 1)
-    Keys.onDownPressed: cursor = Math.min(rows.length - 1, cursor + 1)
+    Keys.onUpPressed: step(-1)
+    Keys.onDownPressed: step(1)
     Keys.onReturnPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
     Keys.onEnterPressed: (event) => { if (!openDriveMenu(event)) activate(cursor) }
     // The way to the files: left, when mirrored.
@@ -154,7 +208,7 @@ Rectangle {
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
-                                    : cursor < pinnedAt ? homeRows.itemAt(cursor)
+                                    : cursor < pinnedAt ? (rows[cursor].path === "/" ? null : homeRows.itemAt(cursor))
                                     : cursor < viewsAt ? pinRows.itemAt(cursor - pinnedAt) : null
     readonly property var keyedView: activeFocus && cursor >= viewsAt && cursor < devicesAt
                                     ? viewRows.itemAt(cursor - viewsAt)
@@ -304,19 +358,62 @@ Rectangle {
         }
     }
 
-    component SectionLabel: FolioText {
+    // A section's header. Clicking it folds the section's rows away, and a
+    // chevron at the far end says which way it is. Home's name still goes to
+    // the home folder, as it always has, and leaves the folding to the chevron.
+    component SectionLabel: RowLayout {
+        id: header
+        property string text
+        property color color: theme.secondaryForeground
+        // What the section is called in `collapsedSections`.
+        property string sectionKey
+        property bool titleGoes: false
+        signal titleTapped()
+        readonly property bool collapsed: sidebar.isCollapsed(sectionKey)
+
+        Layout.fillWidth: true
         Layout.topMargin: 21
-        Layout.leftMargin: 14
         Layout.bottomMargin: 6
-        color: theme.secondaryForeground
-        size: 11
-        font.letterSpacing: 1.3
-        font.capitalization: Font.AllUppercase
+        spacing: 0
+
+        FolioText {
+            Layout.leftMargin: 14
+            text: header.text
+            color: header.color
+            size: 11
+            font.letterSpacing: 1.3
+            font.capitalization: Font.AllUppercase
+            Accessible.role: Accessible.Button
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: header.titleGoes ? header.titleTapped() : sidebar.toggleSection(header.sectionKey) }
+        }
+        Item {
+            id: toggle
+            Layout.fillWidth: true
+            implicitHeight: Math.max(chevron.implicitHeight, 14)
+            Accessible.role: Accessible.Button
+            Accessible.name: header.collapsed ? qsTr("Expand %1").arg(header.text) : qsTr("Collapse %1").arg(header.text)
+            HoverHandler { id: toggleHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: sidebar.toggleSection(header.sectionKey) }
+            Glyph {
+                id: chevron
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                size: 12
+                name: !header.collapsed ? "down" : LayoutMirroring.enabled ? "back" : "forward"
+                color: toggleHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
+                opacity: toggleHover.hovered && InputMode.pointer ? 1 : 0.6
+            }
+        }
     }
 
     component PlaceRow: AbstractButton {
         id: row
         property string glyph
+        // The section it's in; its rows go while the header has them folded.
+        property string group
+        visible: !sidebar.isCollapsed(group)
         property bool active: false
         property bool dimmed: false
         // Position in `sidebar.rows`, so the keyboard highlight and scroll-into-view
@@ -494,27 +591,30 @@ Rectangle {
             // The section's label is home itself: click it to go there.
             SectionLabel {
                 Layout.topMargin: 0
+                sectionKey: "home"
                 text: qsTr("Home")
-                color: sidebar.target.path === places.home ? theme.accent
-                     : homeHover.hovered && InputMode.pointer ? theme.foreground : theme.secondaryForeground
-                Accessible.role: Accessible.Button
-                HoverHandler { id: homeHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: sidebar.go(places.home) }
+                color: sidebar.target.path === places.home ? theme.accent : theme.secondaryForeground
+                titleGoes: true
+                onTitleTapped: sidebar.go(places.home)
             }
             Repeater {
                 id: homeRows
-                model: places.places
+                model: sidebar.homeList
                 PlaceRow {
                     id: homeRow
                     required property var modelData
                     required property int index
+                    group: "home"
                     rowIndex: index
-                    dropPath: modelData.path
+                    // The filesystem's root is no folder of Home's: nothing is dropped
+                    // on it, and it has no menu to hide or rename it.
+                    dropPath: modelData.path === "/" ? "" : modelData.path
                     text: modelData.name
                     glyph: modelData.icon
-                    active: sidebar.activePath === modelData.path
+                    active: modelData.path === "/" ? sidebar.target.path === "/" : sidebar.activePath === modelData.path
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
+                        enabled: homeRow.modelData.path !== "/"
                         acceptedButtons: Qt.RightButton
                         onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
                     }
@@ -524,7 +624,7 @@ Rectangle {
             // Pinned folders from anywhere, kept in Folio's bookmarks. While a
             // folder is dragged over the sidebar, the section shows (even
             // empty) as the place to drop it.
-            SectionLabel { text: qsTr("Pinned"); visible: places.pinned.length > 0 || sidebar.dragging }
+            SectionLabel { sectionKey: "pinned"; text: qsTr("Pinned"); visible: places.pinned.length > 0 || sidebar.dragging }
             Repeater {
                 id: pinRows
                 model: places.pinned
@@ -532,6 +632,7 @@ Rectangle {
                     id: pinRow
                     required property var modelData
                     required property int index
+                    group: "pinned"
                     rowIndex: sidebar.pinnedAt + index
                     dropPath: modelData.path
                     text: modelData.name
@@ -604,7 +705,7 @@ Rectangle {
             }
 
             // Views: lists that aren't a folder of their own.
-            SectionLabel { text: qsTr("Views") }
+            SectionLabel { sectionKey: "views"; text: qsTr("Views") }
             Repeater {
                 id: viewRows
                 model: places.views
@@ -612,6 +713,7 @@ Rectangle {
                     id: viewRow
                     required property var modelData
                     required property int index
+                    group: "views"
                     rowIndex: sidebar.viewsAt + index
                     dropTrashes: modelData.icon === "trash"
                     text: modelData.icon === "trash" ? qsTr("Trash") : qsTr("Recents")
@@ -630,7 +732,7 @@ Rectangle {
             // room for it, and while it's hovered or has the keyboard its icon
             // becomes the button that ejects (or mounts) it. Right-clicked, it
             // has a menu of what else can be done to it.
-            SectionLabel { text: qsTr("Devices"); visible: places.devices.length > 0 }
+            SectionLabel { sectionKey: "devices"; text: qsTr("Devices"); visible: places.devices.length > 0 }
             Repeater {
                 id: driveRows
                 model: places.devices
@@ -646,6 +748,7 @@ Rectangle {
                             || sidebar.pendingMounts.some(m => m.volume === modelData.volume
                                                                && (!m.identity || !modelData.identity || m.identity === modelData.identity)
                                                                && (!m.volumeKey || !modelData.volumeKey || m.volumeKey === modelData.volumeKey)))
+                    group: "devices"
                     rowIndex: sidebar.devicesAt + index
                     dropPath: modelData.path
                     text: modelData.name
@@ -699,13 +802,14 @@ Rectangle {
                     readonly property int at: sidebar.sectionAt(index)
                     Layout.fillWidth: true
                     spacing: 1
-                    SectionLabel { text: section.modelData.title }
+                    SectionLabel { sectionKey: "plugin:" + section.modelData.id; text: section.modelData.title }
                     Repeater {
                         model: section.modelData.rows
                         PlaceRow {
                             id: itemRow
                             required property var modelData
                             required property int index
+                            group: "plugin:" + section.modelData.id
                             rowIndex: section.at + index
                             dropPath: modelData.folder
                             text: modelData.name
@@ -717,7 +821,8 @@ Rectangle {
                         }
                     }
                     PlaceRow {
-                        visible: !!section.modelData.view
+                        group: "plugin:" + section.modelData.id
+                        visible: !!section.modelData.view && !sidebar.isCollapsed(group)
                         rowIndex: section.at + section.modelData.rows.length
                         text: section.modelData.view ? section.modelData.view.name : ""
                         glyph: section.modelData.view ? section.modelData.view.icon : ""

@@ -160,6 +160,10 @@ public:
     // now on as it moves, until another pane asks for it. Views and servers
     // aren't local folders and leave it where it was.
     Q_INVOKABLE void keepWorkingDirectory();
+    // Opens another Folio window as root, in `path`, and says whether it was started.
+    // pkexec asks through the desktop's polkit agent; with none, sudo asks in a terminal.
+    Q_INVOKABLE bool openAsRoot(const QString &path);
+    Q_INVOKABLE bool runningAsRoot() const;
 
     // Called for org.freedesktop.FileManager1: open a folder, or open the
     // folder holding a file and select it.

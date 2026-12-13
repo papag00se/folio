@@ -5573,6 +5573,43 @@ private slots:
         QTRY_VERIFY(outerV->property("contentY").toReal() > beforeOuterV + 50);
     }
 
+    void rootButtonReopensFolioAsRootInTheFolderShown()
+    {
+        QTemporaryDir dir, tools;
+        QVERIFY(QDir(dir.path()).mkpath("zdir"));
+        // A pkexec that only records what it's asked to run.
+        const QString record = tools.filePath("asked");
+        write(tools.filePath("pkexec"), QStringLiteral("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > %1\n").arg(record).toUtf8());
+        QVERIFY(QFile::setPermissions(tools.filePath("pkexec"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        FolioWindowFixture f(dir.path(), dir.path(), QStringLiteral("columns"), QSize(1200, 680), 1);
+        QVERIFY(f.ready);
+        QQuickItem *buttons = findViewButtons(f.sidebar);
+        QVERIFY(buttons);
+        const auto path = pathAt(tools.path() + ":" + qEnvironmentVariable("PATH"));
+        const auto display = envGuard("WAYLAND_DISPLAY", QByteArray("wayland-test"));
+        QQuickItem *rootBtn = findChildProp(buttons, "glyph", QStringLiteral("root"));
+        QVERIFY(rootBtn && rootBtn->isVisible());
+        QCOMPARE(rootBtn->property("text").toString(), QStringLiteral("Open as root"));
+
+        QTest::mouseClick(f.window, Qt::LeftButton, Qt::NoModifier,
+                          rootBtn->mapToScene(QPointF(rootBtn->width() / 2, rootBtn->height() / 2)).toPoint());
+        QTRY_VERIFY(QFileInfo(record).size() > 0);
+        QFile asked(record);
+        QVERIFY(asked.open(QIODevice::ReadOnly));
+        const QStringList args = QString::fromUtf8(asked.readAll()).split(QChar(0), Qt::SkipEmptyParts);
+        // sh -c <script> sh <user config> env <session...> <this Folio> <folder>
+        QCOMPARE(args.mid(0, 2), QStringList({"sh", "-c"}));
+        QCOMPARE(args.at(3), QStringLiteral("sh"));
+        QCOMPARE(args.at(5), QStringLiteral("env"));
+        QVERIFY(args.contains("WAYLAND_DISPLAY=wayland-test"));
+        QVERIFY(args.contains("QT_QPA_PLATFORM=wayland"));
+        QCOMPARE(args.at(args.size() - 2), QCoreApplication::applicationFilePath());
+        QCOMPARE(args.last(), dir.path());
+        // Root keeps its own settings, trash and thumbnails.
+        QVERIFY(args.at(2).contains("XDG_CONFIG_HOME=$config XDG_DATA_HOME=/root/.local/share"));
+    }
+
     void viewButtonsCycleViewAndShortcuts()
     {
         QTemporaryDir dir;
@@ -8233,6 +8270,8 @@ private slots:
         QTRY_VERIFY((pinRow = sidebarRowNamed("gamma")) != nullptr);
         QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
         QVERIFY(dismissBtn);
+        // The Pinned header and the new row are laid out on the next frame.
+        QTRY_VERIFY(pinRow->mapToScene(QPointF(0, 0)).y() > workRow->mapToScene(QPointF(0, 0)).y());
         const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
         QTest::mouseMove(f.window, dismissPt);
         QTRY_VERIFY(dismissBtn->isVisible());

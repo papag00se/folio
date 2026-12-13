@@ -77,6 +77,7 @@
   "Close": "Close",
   "Close the right pane": "Close the right pane",
   "Close this pane": "Close this pane",
+  "Collapse %1": "Collapse %1",
   "Columns, list or grid": "Columns, list or grid",
   "Compress": "Compress",
   "Compressing %L1 of %Ln items into %2…": {
@@ -146,6 +147,7 @@
   "Couldn't move %1 to the trash: %2": "Couldn't move %1 to the trash: %2",
   "Couldn't move to the trash: %1": "Couldn't move to the trash: %1",
   "Couldn't open %1 with %2: %3": "Couldn't open %1 with %2: %3",
+  "Couldn't open as root": "Couldn't open as root",
   "Couldn't open this PDF: %1": "Couldn't open this PDF: %1",
   "Couldn't play this file: %1": "Couldn't play this file: %1",
   "Couldn't read %1.": "Couldn't read %1.",
@@ -203,6 +205,7 @@
   "Escape closes": "Escape closes",
   "Everything else": "Everything else",
   "Everything on this drive will be erased. This can't be undone.": "Everything on this drive will be erased. This can't be undone.",
+  "Expand %1": "Expand %1",
   "Extract": "Extract",
   "Extracting %1: %Ln items…": {
     "one": "Extracting %1: %Ln item…",
@@ -321,6 +324,7 @@
   "Open Terminal Here": "Open Terminal Here",
   "Open With": "Open With",
   "Open With %1": "Open With %1",
+  "Open as root": "Open as root",
   "Open folder": "Open folder",
   "Open in its app": "Open in its app",
   "Open with %1": "Open with %1",
