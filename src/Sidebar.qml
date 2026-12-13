@@ -180,6 +180,22 @@ Rectangle {
         }
         return ""
     }
+    // Moves a section one place up or down, as its header's menu says.
+    function moveSectionBy(key, by) {
+        const order = orderedKeys.slice()
+        const at = order.indexOf(key)
+        const to = at + by
+        if (at < 0 || to < 0 || to >= order.length)
+            return
+        order.splice(at, 1)
+        order.splice(to, 0, key)
+        places.setSectionOrder(order)
+    }
+    function showSectionMenu(key, at) {
+        sectionMenuLoader.active = true
+        sectionMenuLoader.item.show(key, isCollapsed(key), orderedKeys[0] === key,
+                                    orderedKeys[orderedKeys.length - 1] === key, at)
+    }
     // A header dropped on another section takes that one's place.
     function moveSection(key, scenePosition) {
         const target = sectionAtScene(scenePosition)
@@ -298,6 +314,18 @@ Rectangle {
     function showRecentMenu(near, at) {
         recentMenuLoader.active = true
         recentMenuLoader.item.show(near, at)
+    }
+
+    Loader {
+        id: sectionMenuLoader
+        active: false
+        visible: false
+        source: "SectionMenu.qml"
+    }
+    Connections {
+        target: sectionMenuLoader.item
+        function onToggleRequested(key) { sidebar.toggleSection(key) }
+        function onMoveRequested(key, by) { sidebar.moveSectionBy(key, by) }
     }
 
     Loader {
@@ -428,6 +456,10 @@ Rectangle {
         Layout.bottomMargin: 6
         spacing: 0
 
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: point => sidebar.showSectionMenu(header.sectionKey, point.scenePosition)
+        }
         DragHandler {
             id: reorder
             target: null

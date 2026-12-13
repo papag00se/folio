@@ -848,6 +848,35 @@ private slots:
         QCOMPARE(QStringList(places.sectionOrder()), QStringList({"pinned", "home"}));
         Places reopened(home.path());
         QCOMPARE(reopened.sectionOrder(), QStringList({"pinned", "home"}));
+
+        // A header dragged onto another with the mouse takes its place.
+        places.setSectionOrder({});
+        QTRY_VERIFY(pinned->mapToScene(QPointF(0, 0)).y() > again->mapToScene(QPointF(0, 0)).y());
+        QQuickItem *pinnedHeader = find(second.get(), "header", "pinned");
+        QQuickItem *homeHeader = find(second.get(), "header", "home");
+        QVERIFY(pinnedHeader && homeHeader);
+        auto *secondWindow = qobject_cast<QQuickWindow *>(second.get());
+        const QPoint from = pinnedHeader->mapToScene(QPointF(pinnedHeader->width() - 20, pinnedHeader->height() / 2)).toPoint();
+        const QPoint onto = homeHeader->mapToScene(QPointF(30, homeHeader->height() / 2)).toPoint();
+        QTest::mousePress(secondWindow, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(secondWindow, from + QPoint(0, -10));
+        QTest::mouseMove(secondWindow, from + QPoint(0, -30));
+        QTest::mouseMove(secondWindow, onto);
+        QTest::mouseRelease(secondWindow, Qt::LeftButton, Qt::NoModifier, onto);
+        QTRY_COMPARE(QStringList(places.sectionOrder()).value(0), QString("pinned"));
+
+        // Or from its header's menu: Move Down puts Pinned back under Home.
+        auto *sidebarItem = second->findChild<QQuickItem *>("sidebar");
+        QVERIFY(sidebarItem);
+        QVERIFY(QMetaObject::invokeMethod(sidebarItem, "moveSectionBy", Q_ARG(QVariant, QString("pinned")), Q_ARG(QVariant, 1)));
+        QTRY_COMPARE(QStringList(places.sectionOrder()).value(0), QString("home"));
+        QVERIFY(QMetaObject::invokeMethod(sidebarItem, "showSectionMenu", Q_ARG(QVariant, QString("views")), Q_ARG(QVariant, QPointF(40, 60))));
+        QQuickItem *sectionMenu = nullptr;
+        for (QQuickItem *item : sidebarItem->findChildren<QQuickItem *>())
+            if (item->property("source").toUrl().toString().endsWith("SectionMenu.qml"))
+                sectionMenu = item;
+        QVERIFY(sectionMenu);
+        QTRY_VERIFY(sectionMenu->property("item").value<QObject *>()->property("visible").toBool());
     }
 
     void sidebarReordersPinsWithMouseAndKeyboard()

@@ -89,6 +89,7 @@
   "Close": "Close",
   "Close the right pane": "Close the right pane",
   "Close this pane": "Close this pane",
+  "Collapse": "Collapse",
   "Collapse %1": "Collapse %1",
   "Columns, list or grid": "Columns, list or grid",
   "Compress": "Compress",
@@ -227,6 +228,7 @@
   "Escape closes": "Escape closes",
   "Everything else": "Everything else",
   "Everything on this drive will be erased. This can't be undone.": "Everything on this drive will be erased. This can't be undone.",
+  "Expand": "Expand",
   "Expand %1": "Expand %1",
   "Extract": "Extract",
   "Extracting %1: %Ln items…": {
