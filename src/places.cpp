@@ -147,6 +147,7 @@ Places::Places(const QString &home, QObject *parent)
     connect(&m_poll, &QTimer::timeout, this, &Places::refresh);
     if (m_realHome)
         m_poll.start();
+    readSections();
     refresh();
 }
 
@@ -157,6 +158,9 @@ void Places::refresh() {
     refreshPlaces();
     refreshPinned();
     refreshDevices();
+    // Another Folio may have rearranged the sidebar.
+    if (readSections())
+        emit sectionsChanged();
     if (m_places != places || m_pinned != pinned || m_views != views)
         emit changed();
 }
@@ -231,6 +235,64 @@ QString Places::bookmarksPath() const {
 
 QString Places::legacyBookmarksPath() const {
     return configPath() + "/gtk-3.0/bookmarks";
+}
+
+QString Places::sectionsPath() const {
+    return configPath() + "/folio/sidebar.json";
+}
+
+// {"collapsed": [...], "order": [...]}, in a file of its own so that the
+// settings other windows (and other Folios) rewrite can't undo it.
+bool Places::readSections() {
+    QStringList collapsed, order;
+    QFile file(sectionsPath());
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonObject layout = QJsonDocument::fromJson(file.readAll()).object();
+        for (const QJsonValue &key : layout.value("collapsed").toArray())
+            if (!key.toString().isEmpty() && !collapsed.contains(key.toString()))
+                collapsed << key.toString();
+        for (const QJsonValue &key : layout.value("order").toArray())
+            if (!key.toString().isEmpty() && !order.contains(key.toString()))
+                order << key.toString();
+    }
+    if (collapsed == m_collapsed && order == m_order)
+        return false;
+    m_collapsed = collapsed;
+    m_order = order;
+    return true;
+}
+
+bool Places::writeSections() {
+    QDir().mkpath(QFileInfo(sectionsPath()).absolutePath());
+    QSaveFile file(sectionsPath());
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(QJsonObject{{"collapsed", QJsonArray::fromStringList(m_collapsed)},
+                                         {"order", QJsonArray::fromStringList(m_order)}}).toJson());
+    return file.commit();
+}
+
+void Places::toggleSection(const QString &key) {
+    if (key.isEmpty())
+        return;
+    if (!m_collapsed.removeOne(key))
+        m_collapsed << key;
+    emit sectionsChanged();
+    if (!writeSections())
+        emit failed(tr("Couldn't save the sidebar's layout"));
+}
+
+void Places::setSectionOrder(const QStringList &keys) {
+    QStringList order;
+    for (const QString &key : keys)
+        if (!key.isEmpty() && !order.contains(key))
+            order << key;
+    if (order == m_order)
+        return;
+    m_order = order;
+    emit sectionsChanged();
+    if (!writeSections())
+        emit failed(tr("Couldn't save the sidebar's layout"));
 }
 
 QString Places::hiddenPath() const {

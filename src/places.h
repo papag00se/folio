@@ -29,6 +29,11 @@ class Places : public QObject {
     Q_PROPERTY(QVariantList views READ views NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QVariantMap mounting READ mounting NOTIFY mountingChanged)
+    // The sidebar's layout, shared by every window and kept between launches:
+    // the sections folded away, and the order the user put them in ("home",
+    // "pinned", "views", "devices" and "plugin:<id>").
+    Q_PROPERTY(QStringList collapsedSections READ collapsedSections NOTIFY sectionsChanged)
+    Q_PROPERTY(QStringList sectionOrder READ sectionOrder NOTIFY sectionsChanged)
 
 public:
     // `home` is overridable for tests; the real home also consults the XDG
@@ -41,6 +46,11 @@ public:
     QVariantList views() const { return m_views; }
     QVariantList devices() const { return m_devices; }
     QVariantMap mounting() const;
+
+    QStringList collapsedSections() const { return m_collapsed; }
+    QStringList sectionOrder() const { return m_order; }
+    Q_INVOKABLE void toggleSection(const QString &key);
+    Q_INVOKABLE void setSectionOrder(const QStringList &keys);
 
     Q_INVOKABLE void refresh();
 
@@ -114,6 +124,7 @@ public:
 
 signals:
     void changed();
+    void sectionsChanged();
     // A drive is about to be let go of: whatever shows a folder on it
     // leaves, so Folio itself doesn't keep it busy.
     void releasing(const QString &root);
@@ -138,6 +149,10 @@ private:
     QString legacyBookmarksPath() const;
     QString configPath() const;
     QString hiddenPath() const;
+    QString sectionsPath() const;
+    // Reads the layout file; whether it differs from what's held.
+    bool readSections();
+    bool writeSections();
     QStringList readHidden() const;
     bool writeHidden(const QStringList &names);
     QList<FolioBookmark> readBookmarks(bool *ok = nullptr, bool *fromLegacy = nullptr) const;
@@ -150,6 +165,8 @@ private:
     bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
+    QStringList m_collapsed;
+    QStringList m_order;
     QTimer m_poll;
     QFutureWatcher<QList<Mount>> m_mounts;
     // Another refresh was asked for while one was reading.

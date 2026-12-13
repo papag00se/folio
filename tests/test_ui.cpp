@@ -8271,7 +8271,13 @@ private slots:
         QQuickItem *dismissBtn = findChildProp(pinRow, "glyph", QStringLiteral("close"));
         QVERIFY(dismissBtn);
         // The Pinned header and the new row are laid out on the next frame.
-        QTRY_VERIFY(pinRow->mapToScene(QPointF(0, 0)).y() > workRow->mapToScene(QPointF(0, 0)).y());
+        QPoint settled;
+        QTRY_VERIFY([&] {
+            const QPoint at = pinRow->mapToScene(QPointF(0, 0)).toPoint();
+            const bool still = at == settled;
+            settled = at;
+            return still && at.y() > workRow->mapToScene(QPointF(0, 0)).y();
+        }());
         const QPoint dismissPt = dismissBtn->mapToScene(QPointF(dismissBtn->width() / 2, dismissBtn->height() / 2)).toPoint();
         QTest::mouseMove(f.window, dismissPt);
         QTRY_VERIFY(dismissBtn->isVisible());

@@ -97,6 +97,9 @@ static Disks::Objects decodeManagedObjectsOverDBus(const UDisksManagedObjects &w
     return decoded;
 }
 
+// Rows sit in their sections' blocks, so compare them in the window.
+static qreal sceneY(QQuickItem *row) { return row->mapToScene(QPointF(0, 0)).y(); }
+
 class PlacesDisksTests : public FolioTestBase {
     Q_OBJECT
 
@@ -837,6 +840,14 @@ private slots:
         // Clicking it again unfolds it.
         fold(second.get(), "home");
         QTRY_VERIFY(again->isVisible());
+
+        // Sections go where the user puts them, in every window, and stay there.
+        QTRY_VERIFY(pinned->mapToScene(QPointF(0, 0)).y() > again->mapToScene(QPointF(0, 0)).y());
+        places.setSectionOrder({"pinned", "home"});
+        QTRY_VERIFY(pinned->mapToScene(QPointF(0, 0)).y() < again->mapToScene(QPointF(0, 0)).y());
+        QCOMPARE(QStringList(places.sectionOrder()), QStringList({"pinned", "home"}));
+        Places reopened(home.path());
+        QCOMPARE(reopened.sectionOrder(), QStringList({"pinned", "home"}));
     }
 
     void sidebarReordersPinsWithMouseAndKeyboard()
@@ -1001,6 +1012,10 @@ private slots:
                 property var pinned: []
                 property var views: []
                 property var devices: []
+                property var collapsedSections: []
+                property var sectionOrder: []
+                function toggleSection(key) {}
+                function setSectionOrder(keys) {}
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
                 function unpin(path) {}
@@ -1141,7 +1156,7 @@ private slots:
             QPointer<QQuickItem> oldPinRow = rowNamed("Work");
             QPointer<QQuickItem> oldDriveRow = rowNamed("USB Drive");
             QVERIFY(placeLoader && driveLoader && oldHomeRow && oldPinRow && oldDriveRow);
-            QTRY_VERIFY(oldHomeRow->y() > 0 && oldDriveRow->y() > oldHomeRow->y());
+            QTRY_VERIFY(sceneY(oldHomeRow) > 0 && sceneY(oldDriveRow) > sceneY(oldHomeRow));
 
             // 1. Open PlaceMenu (Home & Pinned) and DriveMenu via keyboard (Alt+Return);
             //    verify neither reparents onto the Repeater delegate and both stay in bounds.
@@ -1212,7 +1227,7 @@ private slots:
             QQuickItem *rebuiltHomeRow = rowNamed("Documents");
             QQuickItem *rebuiltDriveRow = rowNamed("USB Drive");
             QVERIFY(rebuiltHomeRow && rebuiltDriveRow);
-            QTRY_VERIFY(rebuiltHomeRow->y() > 0 && rebuiltDriveRow->y() > rebuiltHomeRow->y());
+            QTRY_VERIFY(sceneY(rebuiltHomeRow) > 0 && sceneY(rebuiltDriveRow) > sceneY(rebuiltHomeRow));
 
             const QPointF placeClick = rightClickRow(rebuiltHomeRow);
             QTRY_VERIFY(placeMenu->property("visible").toBool());
@@ -2601,6 +2616,10 @@ private slots:
                         property var pinned: []
                         property var views: []
                         property var devices: []
+                        property var collapsedSections: []
+                        property var sectionOrder: []
+                        function toggleSection(key) {}
+                        function setSectionOrder(keys) {}
                         function unpin(p) {}
                         function hideFromHome(p) {}
                         function mount(volume, identity, volumeKey) {}
@@ -2748,6 +2767,10 @@ private slots:
                         property var pinned: []
                         property var views: [{ name: "Trash", path: "trash:", icon: "trash" }]
                         property var devices: []
+                        property var collapsedSections: []
+                        property var sectionOrder: []
+                        function toggleSection(key) {}
+                        function setSectionOrder(keys) {}
                         function mount(volume, identity, volumeKey) {}
                     }
                     property QtObject plugins: QtObject {
@@ -2904,6 +2927,10 @@ private slots:
                     { path: "/tmp/trash", icon: "trash" }
                 ]
                 property var devices: []
+                property var collapsedSections: []
+                property var sectionOrder: []
+                function toggleSection(key) {}
+                function setSectionOrder(keys) {}
                 signal failed(string message)
                 signal mounted(string volume, string root, string identity, string volumeKey)
                 function unpin(path) {}
@@ -3005,7 +3032,7 @@ private slots:
             QQuickItem *recentsRow = rowNamed("Recents");
             QQuickItem *trashRow = rowNamed("Trash");
             QVERIFY(recentLoader && recentsRow && trashRow);
-            QTRY_VERIFY(recentsRow->y() > 0 && trashRow->y() > recentsRow->y());
+            QTRY_VERIFY(sceneY(recentsRow) > 0 && sceneY(trashRow) > sceneY(recentsRow));
 
             // Right-clicking Trash does not open RecentMenu.
             const QPointF trashClick = trashRow->mapToItem(nullptr, QPointF(trashRow->width() / 2.0, trashRow->height() / 2.0));
@@ -3649,6 +3676,10 @@ private slots:
                     signal mounted(string volume, string root, string identity, string volumeKey)
                     property var mounting: ({})
                     property string home: "/tmp/home"
+                    property var collapsedSections: []
+                    property var sectionOrder: []
+                    function toggleSection(key) {}
+                    function setSectionOrder(keys) {}
                     property var places: [
                         { name: "Documents", path: "/tmp/home/Documents", icon: "folder" }
                     ]

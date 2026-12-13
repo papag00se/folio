@@ -158,6 +158,7 @@
   "Couldn't save the hidden folders to %1.": "Couldn't save the hidden folders to %1.",
   "Couldn't save the pin order to %1.": "Couldn't save the pin order to %1.",
   "Couldn't save the pin to %1.": "Couldn't save the pin to %1.",
+  "Couldn't save the sidebar's layout": "Couldn't save the sidebar's layout",
   "Couldn't start a terminal: xdg-terminal-exec isn't installed.": "Couldn't start a terminal: xdg-terminal-exec isn't installed.",
   "Couldn't unmount %1: %2": "Couldn't unmount %1: %2",
   "Created": "Created",
