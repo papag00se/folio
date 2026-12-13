@@ -104,6 +104,8 @@ FocusScope {
         openDialog("RenameDialog.qml", d => d.openNewFolder(folder))
     }
     function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
+    function openFolderPicker(paths, move) { openDialog("FolderPickDialog.qml", d => d.open(paths, move, backend.path)) }
+    function openProperties(path) { openDialog("PropertiesDialog.qml", d => d.open(path)) }
     function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // Other Application… in an item's Open With menu.
     function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
@@ -483,6 +485,19 @@ FocusScope {
         function onPinRequested(path) { pane.togglePin(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
         function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
+        function onPropertiesRequested(path) { pane.openProperties(path) }
+        function onRunRequested(path) {
+            pane.openConfirm(qsTr("Run as Program"),
+                             qsTr("Run %1? It starts as you, with your files.").arg(path.slice(path.lastIndexOf("/") + 1)),
+                             qsTr("Run"), () => fileOps.runProgram(path))
+        }
+        function onCopyToRequested(paths, folder, move) { fileOps.transfer(paths, folder, move) }
+        function onOtherFolderRequested(paths, move) { pane.openFolderPicker(paths, move) }
+    }
+    // The D-Bus file manager interface can ask for an item's Properties.
+    Connections {
+        target: backend
+        function onPropertiesRequested(path) { pane.openProperties(path) }
     }
 
     ColumnLayout {

@@ -152,6 +152,32 @@ public:
     Q_INVOKABLE bool executable(const QStringList &paths) const;
     Q_INVOKABLE void setExecutable(const QStringList &paths, bool on);
 
+    // What the Properties dialog shows of one item (empty when it can't be
+    // read): name, folder, type, size (-1 for a folder), owner, group, the
+    // permission bits, times, a link's target, and whether the user can change
+    // the permissions or make it run.
+    Q_INVOKABLE QVariantMap properties(const QString &path) const;
+    // Counts what's inside a folder off the UI thread; `measured` says the
+    // files, folders and bytes once done. Asking again, or stopMeasuring,
+    // drops the count under way.
+    Q_INVOKABLE void measure(const QString &path);
+    Q_INVOKABLE void stopMeasuring();
+    // Sets the owner, group and others' read, write and run bits (0777) of
+    // an item of the user's own.
+    Q_INVOKABLE bool setPermissions(const QString &path, int mode);
+    // Whether the item is a file that can run as a program, and starts it,
+    // in its own folder, as the user.
+    Q_INVOKABLE bool canRunProgram(const QString &path) const;
+    Q_INVOKABLE void runProgram(const QString &path);
+    // A symbolic link to each beside it, named "Link to …".
+    Q_INVOKABLE void createLink(const QStringList &paths);
+    // A typed folder ("~" is home) as a path, or empty when it isn't one that
+    // files can be put in.
+    Q_INVOKABLE QString folderPath(const QString &text) const;
+    // Copies or moves the items into another folder, as pasting would, but
+    // without touching the clipboard.
+    Q_INVOKABLE void transfer(const QStringList &paths, const QString &folder, bool move);
+
     Q_INVOKABLE void trash(const QStringList &paths);
 
     // The trash, per the freedesktop Trash spec: each item in Trash/files
@@ -346,6 +372,7 @@ signals:
     void asked();
     // Files whose permissions setExecutable changed.
     void modesChanged(const QStringList &paths);
+    void measured(const QString &path, qint64 files, qint64 folders, qint64 bytes);
     void notice(const QString &notice);
     // A notification about this work was clicked: its window comes forward.
     void activateRequested();
@@ -400,6 +427,7 @@ private:
     // The same, but with work already under way here it waits its turn
     // rather than being refused. Returns true when started immediately,
     // false when queued (or empty).
+    std::shared_ptr<std::atomic_bool> m_measuring;
     bool transferOrQueue(const QStringList &paths, const QString &folder, Mode mode, bool releaseClipboard);
     bool canStartTransfer(const QStringList &paths, const QString &folder) const;
     // Keeps the event loop alive while queued work waits, even if the last window closes.

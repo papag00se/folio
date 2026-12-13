@@ -1,3 +1,4 @@
+#include <QTimer>
 #include "filemanager1.h"
 
 #include <QDBusConnection>
@@ -64,7 +65,16 @@ void FileManager1::ShowItems(const QStringList &uris, const QString &) {
         openInNewWindow(m_windows, info.absolutePath(), info.fileName());
 }
 
-// There is no properties dialog; the preview pane shows the same details.
-void FileManager1::ShowItemProperties(const QStringList &uris, const QString &startupId) {
-    ShowItems(uris, startupId);
+// Opens the folder holding the item, with its Properties dialog up.
+void FileManager1::ShowItemProperties(const QStringList &uris, const QString &) {
+    const QString path = firstLocalPath(uris);
+    if (path.isEmpty())
+        return;
+    const QFileInfo info(path);
+    const bool root = info.fileName().isEmpty();
+    Backend *backend = m_windows->open(root ? path : info.absolutePath(), root ? QString() : info.fileName());
+    if (!backend)
+        return;
+    // Once the window has been made and is listening.
+    QTimer::singleShot(0, backend, [backend, path] { backend->showProperties(path); });
 }

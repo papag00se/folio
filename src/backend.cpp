@@ -10,6 +10,8 @@
 #include <QThreadPool>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QMimeDatabase>
 #include <QLockFile>
 #include <QPointer>
@@ -400,6 +402,28 @@ bool Backend::openAsRoot(const QString &path) {
             env << QString::fromLatin1(name) + "=" + qEnvironmentVariable(name);
     if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY"))
         env << "QT_QPA_PLATFORM=wayland";
+    // The root Folio says so here once its window is drawn.
+    if (!m_handoff) {
+        m_handoff = new QLocalServer(this);
+        connect(m_handoff, &QLocalServer::newConnection, this, [this] {
+            while (QLocalSocket *client = m_handoff->nextPendingConnection()) {
+                connect(client, &QLocalSocket::readyRead, this, [this, client] {
+                    if (client->readAll().startsWith("ready"))
+                        emit rootOpened();
+                    client->deleteLater();
+                });
+                connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+            }
+        });
+    }
+    if (!m_handoff->isListening()) {
+        const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::tempPath());
+        const QString name = runtime + "/folio-root-" + QString::number(QCoreApplication::applicationPid());
+        QLocalServer::removeServer(name);
+        m_handoff->listen(name);
+    }
+    if (m_handoff->isListening())
+        env << "FOLIO_HANDOFF=" + m_handoff->fullServerName();
     // What root writes (settings, bookmarks, trash, recent files, thumbnails)
     // goes to root's own folders: files root made in the user's would stay
     // theirs. Root's config folder borrows the user's Omarchy and font
@@ -1039,6 +1063,14 @@ QString Backend::complete(const QString &text, const QString &home, const QStrin
 
 QString Backend::completePath(const QString &text) const {
     return complete(text, m_home, path());
+}
+
+void Backend::newWindowAt(const QString &path) {
+    emit newWindowRequested(path);
+}
+
+void Backend::showProperties(const QString &path) {
+    emit propertiesRequested(path);
 }
 
 void Backend::newWindow() {

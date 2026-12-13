@@ -5,10 +5,12 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
 #include <cstdio>
@@ -149,6 +151,35 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
         }
     }
     return result;
+}
+
+// A root Folio opened from a window (FOLIO_HANDOFF names the socket of the
+// window that asked) tells it, once its own window is drawn, so that one can
+// close and the user is left with a single window.
+static void announceWhenShown(QGuiApplication &app) {
+    const QString server = qEnvironmentVariable("FOLIO_HANDOFF");
+    qunsetenv("FOLIO_HANDOFF");
+    if (server.isEmpty())
+        return;
+    for (QWindow *top : QGuiApplication::topLevelWindows()) {
+        auto *window = qobject_cast<QQuickWindow *>(top);
+        if (!window)
+            continue;
+        auto once = std::make_shared<QMetaObject::Connection>();
+        *once = QObject::connect(window, &QQuickWindow::frameSwapped, &app, [server, once] {
+            QObject::disconnect(*once);
+            auto *socket = new QLocalSocket;
+            QObject::connect(socket, &QLocalSocket::connected, socket, [socket] {
+                socket->write("ready\n");
+                socket->flush();
+                socket->disconnectFromServer();
+            });
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            QObject::connect(socket, &QLocalSocket::errorOccurred, socket, &QObject::deleteLater);
+            socket->connectToServer(server);
+        });
+        return;
+    }
 }
 
 static void setUp(QGuiApplication &app) {
@@ -393,6 +424,7 @@ int main(int argc, char *argv[]) {
     if (!windows->open(start, select))
         return 1;
     FileManager1::registerOn(windows);
+    announceWhenShown(app);
 
     return app.exec();
 }

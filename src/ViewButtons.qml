@@ -65,8 +65,9 @@ Row {
         }
         background: null
     }
-    // Reopens Folio as root, in the folder shown: for folders the user can't
-    // open. Not offered in a file chooser, nor to root itself.
+    // Reopens Folio as root, in the folder shown, for folders the user can't
+    // open: asks for the password, then this window gives way to the root
+    // one. Not offered in a file chooser, nor to root itself.
     IconButton {
         id: rootButton
         quiet: true
@@ -80,6 +81,11 @@ Row {
             if (!buttons.pane.paneBackend.openAsRoot(buttons.pane.paneBackend.path))
                 buttons.pane.paneBackend.showMessage(qsTr("Couldn't open as root"))
         }
+    }
+    // The root Folio asked for is up: this window has done its job.
+    Connections {
+        target: buttons.pane.paneBackend
+        function onRootOpened() { buttons.host.close() }
     }
     // In a file chooser, the app's filters when it gives a choice of them:
     // a menu over the button, which names the one in use on hover.

@@ -1,5 +1,8 @@
 #include "test_helpers.h"
 
+#include <QLocalSocket>
+#include <QRegularExpression>
+
 #include <QClipboard>
 #include <QImage>
 #include <QMimeData>
@@ -1515,7 +1518,7 @@ private slots:
         // A file and a folder in the trash: one line before Delete…, and no terminal.
         for (const auto &[name, isDir] : {std::pair{QString("notes.txt"), false}, std::pair{QString("folder"), true}}) {
             const QString shown = entries(name, isDir);
-            QVERIFY2(shown.endsWith("Copy Path - Delete…") && !shown.contains("- -"), qPrintable(shown));
+            QVERIFY2(shown.endsWith("Copy Path Properties - Delete…") && !shown.contains("- -"), qPrintable(shown));
             QVERIFY2(!shown.contains("Open Terminal Here"), qPrintable(shown));
         }
     }
@@ -1542,6 +1545,8 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
         engine.rootContext()->setContextProperty("plugins", &plugins);
+        Places places(home.path());
+        engine.rootContext()->setContextProperty("places", &places);
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
         QQmlComponent component(&engine);
         component.setData("import QtQuick\n"
@@ -1777,12 +1782,12 @@ private slots:
                 : [],
             undoName: "",
             canPaste: false, shiftHeld: () => false, canBurn: () => false,
-            burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
+            burnTargets: () => [], canSetExecutable: () => false, executable: () => false, canRunProgram: () => false,
             canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
         }))");
         const QJSValue backend = engine.evaluate("({ path: '/home/x', details: {}, folder: { showHidden: false } })");
         const QJSValue plugins = engine.evaluate("({ actionsFor: () => [] })");
-        const QJSValue places = engine.evaluate("({ isPinned: () => false, hiddenFromHome: () => false })");
+        const QJSValue places = engine.evaluate("({ isPinned: () => false, hiddenFromHome: () => false, home: '/home/x', pinned: [], devices: [] })");
         engine.rootContext()->setContextProperty("fileOps", QVariant::fromValue(fileOps));
         engine.rootContext()->setContextProperty("backend", QVariant::fromValue(backend));
         engine.rootContext()->setContextProperty("plugins", QVariant::fromValue(plugins));
@@ -4336,6 +4341,7 @@ private slots:
                     function canBurn() { return false }
                     function burnTargets() { return [] }
                     function canSetExecutable() { return false }
+                    function canRunProgram() { return false }
                     function executable() { return false }
                     function appsFor(path, mime) {
                         win.appsForCalls.push({ path: path, mime: mime === undefined ? "<undefined>" : mime })
@@ -4356,6 +4362,9 @@ private slots:
                     function actionsFor() { return [] }
                 }
                 property var places: QtObject {
+                    property string home: "/tmp"
+                    property var pinned: []
+                    property var devices: []
                     function isPinned() { return false }
                     function hiddenFromHome() { return false }
                 }
@@ -4847,6 +4856,7 @@ private slots:
                     function canBurn(p) { return realFileOps.canBurn(p) }
                     function burnTargets(p) { return realFileOps.burnTargets(p) }
                     function canSetExecutable(ps) { return realFileOps.canSetExecutable(ps) }
+                    function canRunProgram(p) { return realFileOps.canRunProgram(p) }
                     function executable(ps) { return realFileOps.executable(ps) }
                     function defaultAppName(m) { return realFileOps.defaultAppName(m) }
                 }
@@ -4960,6 +4970,7 @@ private slots:
                     function canBurn(p) { return false }
                     function burnTargets(p) { return [] }
                     function canSetExecutable(ps) { return false }
+                    function canRunProgram(p) { return false }
                     function executable(ps) { return false }
                     function defaultAppName(m) { return "" }
                     function shiftHeld() { return false }
@@ -4971,7 +4982,7 @@ private slots:
                                 plugin: "hosts",
                                 id: "copy",
                                 menu: "main",
-                                label: "Copy To",
+                                label: "Copy To Host",
                                 targets: [{ id: "nas", name: "NAS" }]
                             },
                             {
@@ -4995,7 +5006,7 @@ private slots:
                 }
                 function triggerTargets(path, folder) {
                     menu.show({ path: path, name: "notes.txt", isDir: false, mime: "text/plain" }, folder)
-                    const copyMenu = findSubMenu(menu, "Copy To")
+                    const copyMenu = findSubMenu(menu, "Copy To Host")
                     if (copyMenu && copyMenu.count > 0)
                         copyMenu.itemAt(0).triggered()
                     const share = findSubMenu(menu, "Share")
@@ -5573,6 +5584,184 @@ private slots:
         QTRY_VERIFY(outerV->property("contentY").toReal() > beforeOuterV + 50);
     }
 
+    void fileMenuOffersLinksTransfersProgramsAndProperties()
+    {
+        QTemporaryDir home;
+        write(home.filePath("run.sh"), "#!/bin/sh\n");
+        write(home.filePath("note.txt"), "hello");
+        QVERIFY(QDir(home.path()).mkpath("box"));
+        QVERIFY(::chmod(QFile::encodeName(home.filePath("run.sh")).constData(), 0755) == 0);
+        Backend backend(home.path());
+        Theme theme(home.filePath("theme"));
+        Places places(home.path());
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("places", &places);
+        Plugins plugins("en", {}, home.filePath("folio.conf"));
+        engine.rootContext()->setContextProperty("plugins", &plugins);
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}});
+        QQmlComponent component(&engine);
+        component.setData(QByteArray(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                property var log: []
+                FileMenu {
+                    id: menu
+                    onPropertiesRequested: path => log = log.concat(["properties " + path])
+                    onRunRequested: path => log = log.concat(["run " + path])
+                    onOtherFolderRequested: (paths, move) => log = log.concat(["other " + paths + " " + move])
+                    onCopyToRequested: (paths, folder, move) => log = log.concat(["to " + paths + " " + folder + " " + move])
+                }
+                function entries(path, isDir) {
+                    menu.show(path ? { path: path, name: path.split('/').pop(), isDir: isDir } : null, "%1")
+                    const shown = []
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry.visible && entry.text) shown.push(entry.text)
+                    }
+                    return shown
+                }
+                function trigger(text) {
+                    for (let i = 0; i < menu.count; ++i)
+                        if (menu.itemAt(i).text === text) { menu.itemAt(i).triggered(); return true }
+                    return false
+                }
+                function triggerIn(submenu, text) {
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry.subMenu && entry.subMenu.title === submenu)
+                            for (let j = 0; j < entry.subMenu.count; ++j)
+                                if (entry.subMenu.itemAt(j).text === text) { entry.subMenu.itemAt(j).triggered(); return true }
+                    }
+                    return false
+                }
+            }
+        )").replace("%1", home.path().toUtf8()), QUrl::fromLocalFile(sourceFolder() + "/FileMenuMoreTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto entries = [&](const QString &path, bool isDir) {
+            QVariant shown;
+            QMetaObject::invokeMethod(window.get(), "entries", Q_RETURN_ARG(QVariant, shown), Q_ARG(QVariant, path), Q_ARG(QVariant, isDir));
+            return shown.toStringList();
+        };
+        auto trigger = [&](const char *function, const QString &text, const QString &submenu = {}) {
+            QVariant done;
+            if (submenu.isEmpty())
+                QMetaObject::invokeMethod(window.get(), function, Q_RETURN_ARG(QVariant, done), Q_ARG(QVariant, text));
+            else
+                QMetaObject::invokeMethod(window.get(), function, Q_RETURN_ARG(QVariant, done), Q_ARG(QVariant, submenu), Q_ARG(QVariant, text));
+            return done.toBool();
+        };
+        auto log = [&] { return window->property("log").toStringList(); };
+
+        // A program: it can be run, and everything else a file gets.
+        const QString program = home.filePath("run.sh");
+        const QStringList forProgram = entries(program, false);
+        for (const QString entry : {"Run as Program…", "Create Link", "Copy To", "Move To", "Delete Permanently…", "Properties", "Trash"})
+            QVERIFY2(forProgram.contains(entry), qPrintable(entry));
+        QVERIFY(!forProgram.contains("Open in New Window"));
+        // Not a program: no Run as Program…
+        const QStringList forNote = entries(home.filePath("note.txt"), false);
+        QVERIFY(!forNote.contains("Run as Program…"));
+        QVERIFY(forNote.contains("Properties"));
+        // A folder opens in a window of its own, and isn't run.
+        const QStringList forFolder = entries(home.filePath("box"), true);
+        QVERIFY(forFolder.contains("Open in New Window"));
+        QVERIFY(!forFolder.contains("Run as Program…"));
+        // Empty space has Properties, for the folder shown, and none of the item entries.
+        const QStringList forSpace = entries({}, false);
+        QVERIFY(forSpace.contains("Properties"));
+        QVERIFY(!forSpace.contains("Create Link") && !forSpace.contains("Delete Permanently…") && !forSpace.contains("Copy To"));
+
+        // Each entry does what it says.
+        entries(program, false);
+        QVERIFY(trigger("trigger", "Properties"));
+        QVERIFY(trigger("trigger", "Run as Program…"));
+        QVERIFY(trigger("triggerIn", "Home", "Copy To"));
+        QVERIFY(trigger("triggerIn", "Other Folder…", "Move To"));
+        QCOMPARE(log(), QStringList({"properties " + program, "run " + program,
+                                     "to " + program + " " + home.path() + " false", "other " + program + " true"}));
+        entries(home.filePath("note.txt"), false);
+        QVERIFY(trigger("trigger", "Create Link"));
+        QVERIFY(QFileInfo(home.filePath("Link to note.txt")).isSymLink());
+        QCOMPARE(QFileInfo(home.filePath("Link to note.txt")).symLinkTarget(), home.filePath("note.txt"));
+        entries(home.filePath("note.txt"), false);
+    }
+
+    void propertiesDialogShowsTheItemAndChangesItsModes()
+    {
+        QTemporaryDir home;
+        const QString script = home.filePath("run.sh"), box = home.filePath("box");
+        write(script, "#!/bin/sh\n");
+        QVERIFY(QDir(home.path()).mkpath("box/inner"));
+        write(home.filePath("box/a.txt"), "abc");
+        write(home.filePath("box/inner/b.txt"), "hello");
+        const auto mode = [](const QString &path) {
+            struct stat st;
+            return ::stat(QFile::encodeName(path).constData(), &st) == 0 ? int(st.st_mode & 0777) : -1;
+        };
+        QVERIFY(::chmod(QFile::encodeName(script).constData(), 0640) == 0);
+        Theme theme(home.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", "en"}});
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 700; visible: true
+                PropertiesDialog { id: dialog; objectName: "dialog"; anchors.fill: parent }
+                function open(path) { dialog.open(path) }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PropertiesTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto *win = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        auto child = [&](const char *name) { return win->findChild<QQuickItem *>(name); };
+        auto click = [&](QQuickItem *item) {
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier,
+                              item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+
+        // A file: its name, size and permissions, as they are on disk.
+        QMetaObject::invokeMethod(win, "open", Q_ARG(QVariant, script));
+        QTRY_COMPARE(child("propertyName")->property("text").toString(), QStringLiteral("run.sh"));
+        QVERIFY(child("propertySize")->property("text").toString().contains("(10 bytes)"));
+        QCOMPARE(child("propertyPermissions")->property("text").toString(), QStringLiteral("rw-r-----"));
+
+        // The toggle makes it a program, and the dialog follows the file.
+        QQuickItem *allow = child("allowRunning");
+        QVERIFY(allow && allow->isVisible());
+        QVERIFY(!allow->property("checked").toBool());
+        click(allow);
+        QTRY_COMPARE(mode(script), 0750);
+        QTRY_VERIFY(allow->property("checked").toBool());
+        QCOMPARE(child("propertyPermissions")->property("text").toString(), QStringLiteral("rwxr-x---"));
+        click(allow);
+        QTRY_COMPARE(mode(script), 0640);
+
+        // One permission box: others may read.
+        QQuickItem *othersRead = findVisibleItem(win->contentItem(), [](QQuickItem *item) { return item->objectName() == QLatin1String("permission-2-0"); });
+        QVERIFY(othersRead && !othersRead->property("checked").toBool());
+        click(othersRead);
+        QTRY_COMPARE(mode(script), 0644);
+        QTRY_VERIFY(othersRead->property("checked").toBool());
+
+        // A folder is counted: two files, a folder, eight bytes.
+        QMetaObject::invokeMethod(win, "open", Q_ARG(QVariant, box));
+        QTRY_VERIFY(child("propertySize")->property("text").toString().contains("2 files"));
+        QVERIFY(child("propertySize")->property("text").toString().contains("1 folder"));
+        QVERIFY(!child("allowRunning")->isVisible());
+    }
+
     void rootButtonReopensFolioAsRootInTheFolderShown()
     {
         QTemporaryDir dir, tools;
@@ -5606,6 +5795,17 @@ private slots:
         QVERIFY(args.contains("QT_QPA_PLATFORM=wayland"));
         QCOMPARE(args.at(args.size() - 2), QCoreApplication::applicationFilePath());
         QCOMPARE(args.last(), dir.path());
+        // The window stays until the root one says it's up, then gives way.
+        QPointer<QWindow> shown = f.window; // closing a window deletes it
+        QVERIFY(shown && shown->isVisible());
+        const QString handoff = args.filter(QRegularExpression("^FOLIO_HANDOFF=")).value(0).mid(QStringLiteral("FOLIO_HANDOFF=").size());
+        QVERIFY(!handoff.isEmpty());
+        QLocalSocket root;
+        root.connectToServer(handoff);
+        QVERIFY(root.waitForConnected(2000));
+        root.write("ready\n");
+        root.flush();
+        QTRY_VERIFY(shown.isNull() || !shown->isVisible());
         // Root keeps its own settings, trash and thumbnails.
         QVERIFY(args.at(2).contains("XDG_CONFIG_HOME=$config XDG_DATA_HOME=/root/.local/share"));
     }

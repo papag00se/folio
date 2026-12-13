@@ -958,6 +958,98 @@ private slots:
         QTRY_VERIFY(ops.busy().isEmpty());
     }
 
+    void fileOpsReadsPropertiesRunsProgramsLinksAndTransfers()
+    {
+        QTemporaryDir dir;
+        const QString note = dir.filePath("note.txt"), script = dir.filePath("go.sh"), box = dir.filePath("box"),
+                      into = dir.filePath("into");
+        write(note, "hello world\n");
+        write(script, "#!/bin/sh\ntouch ran.flag\n");
+        QVERIFY(QDir().mkpath(box + "/sub"));
+        QVERIFY(QDir().mkpath(into));
+        write(box + "/a.txt", "abc");
+        write(box + "/sub/b.txt", "hello");
+        QCOMPARE(::chmod(QFile::encodeName(note).constData(), 0644), 0);
+        QCOMPARE(::chmod(QFile::encodeName(script).constData(), 0644), 0);
+        const auto mode = [](const QString &path) {
+            struct stat st;
+            return ::stat(QFile::encodeName(path).constData(), &st) == 0 ? int(st.st_mode & 0777) : -1;
+        };
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+
+        // What Properties shows.
+        const QVariantMap info = ops.properties(note);
+        QCOMPARE(info.value("name").toString(), QString("note.txt"));
+        QCOMPARE(info.value("folder").toString(), dir.path());
+        QCOMPARE(info.value("size").toLongLong(), 12);
+        QCOMPARE(info.value("mode").toInt(), 0644);
+        QCOMPARE(info.value("mime").toString(), QString("text/plain"));
+        QVERIFY(!info.value("owner").toString().isEmpty() && !info.value("group").toString().isEmpty());
+        QVERIFY(info.value("modified").toDateTime().isValid());
+        QVERIFY(info.value("canChange").toBool() && info.value("canRun").toBool() && !info.value("runs").toBool());
+        QVERIFY(ops.properties(box).value("isDir").toBool());
+        QCOMPARE(ops.properties(box).value("size").toLongLong(), -1);
+        QVERIFY(ops.properties(dir.filePath("gone")).isEmpty());
+
+        // A folder is counted off the UI thread: two files, a folder, eight bytes.
+        QSignalSpy measured(&ops, &FileOps::measured);
+        ops.measure(box);
+        QTRY_COMPARE(measured.count(), 1);
+        QCOMPARE(measured.at(0).at(0).toString(), box);
+        QCOMPARE(measured.at(0).at(1).toLongLong(), 2);
+        QCOMPARE(measured.at(0).at(2).toLongLong(), 1);
+        QCOMPARE(measured.at(0).at(3).toLongLong(), 8);
+
+        // The owner sets the nine bits; the rest of the mode stays.
+        QSignalSpy changed(&ops, &FileOps::modesChanged);
+        QVERIFY(ops.setPermissions(note, 0600));
+        QCOMPARE(mode(note), 0600);
+        QCOMPARE(changed.count(), 1);
+
+        // A link is its own item, named for the original, never over another.
+        ops.createLink({note});
+        ops.createLink({note});
+        const QString link = dir.filePath("Link to note.txt");
+        QVERIFY(QFileInfo(link).isSymLink());
+        QCOMPARE(QFileInfo(link).symLinkTarget(), note);
+        QVERIFY(QFileInfo(dir.filePath("Link to note (copy).txt")).isSymLink());
+        QVERIFY(ops.properties(link).value("isLink").toBool());
+        QVERIFY(!ops.properties(link).value("canChange").toBool());
+        QVERIFY(!ops.setPermissions(link, 0777));
+        QCOMPARE(mode(note), 0600);
+
+        // A program runs, in its own folder, once it's allowed to.
+        QVERIFY(!ops.canRunProgram(script));
+        QVERIFY(!ops.canRunProgram(box) && !ops.canRunProgram(note));
+        ops.runProgram(note);
+        QCOMPARE(failed.count(), 1);
+        ops.setExecutable({script}, true);
+        QVERIFY(ops.canRunProgram(script));
+        ops.runProgram(script);
+        QTRY_VERIFY(QFile::exists(dir.filePath("ran.flag")));
+
+        // Copy To and Move To put items in a folder without touching the clipboard.
+        QGuiApplication::clipboard()->setText("kept");
+        ops.transfer({note}, into, false);
+        QTRY_VERIFY(QFile::exists(into + "/note.txt"));
+        QVERIFY(QFile::exists(note));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        ops.transfer({script}, into, true);
+        QTRY_VERIFY(QFile::exists(into + "/go.sh"));
+        QVERIFY(!QFile::exists(script));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("kept"));
+        QTRY_VERIFY(ops.busy().isEmpty());
+        const int before = failed.count();
+        ops.transfer({box}, note, false);
+        QCOMPARE(failed.count(), before + 1);
+
+        // A typed folder: "~" is home, and only real folders count.
+        QCOMPARE(ops.folderPath("~"), QDir::homePath());
+        QCOMPARE(ops.folderPath(into + "/"), into);
+        QVERIFY(ops.folderPath(note).isEmpty() && ops.folderPath("into").isEmpty() && ops.folderPath("").isEmpty());
+    }
+
     // Copies and moves asked for while one is under way wait their turn,
     // rather than being refused. What waits says what it will do, and is
     // let go of on its own or all at once; the work under way carries on.

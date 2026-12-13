@@ -6,6 +6,9 @@
 
 #include <QClipboard>
 #include <QDir>
+#include <QPointer>
+#include <QDirIterator>
+#include <QDateTime>
 #include <QEventLoopLocker>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -22,13 +25,16 @@
 #include <QTimer>
 #include <QtConcurrent>
 #include <algorithm>
+#include <functional>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <optional>
+#include <grp.h>
 #include <poll.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1533,49 +1539,196 @@ bool FileOps::executable(const QStringList &paths) const {
     });
 }
 
+// Rewrites an item's permission bits through one handle, so a link put
+// anywhere in the path after it was looked at can't send the change
+// elsewhere. Never a link; `filesOnly` also leaves folders alone. What isn't
+// the user's is left alone and counted as skipped, not failed. Returns 0 or
+// the errno.
+static int rewriteMode(const QString &path, bool filesOnly, const std::function<mode_t(mode_t)> &next, bool *skipped) {
+    *skipped = false;
+    const int fd = ::open(QFile::encodeName(path).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || ::fstat(fd, &st) != 0) {
+        const int why = errno;
+        if (fd >= 0)
+            ::close(fd);
+        return why;
+    }
+    if ((filesOnly ? !S_ISREG(st.st_mode) : S_ISLNK(st.st_mode)) || (st.st_uid != ::geteuid() && ::geteuid() != 0)) {
+        ::close(fd);
+        *skipped = true;
+        return 0;
+    }
+    // fchmod() can't take an O_PATH handle; its /proc link can be changed.
+    const bool done = ::chmod(("/proc/self/fd/" + QByteArray::number(fd)).constData(), next(st.st_mode) & 07777) == 0;
+    const int why = done ? 0 : errno;
+    ::close(fd);
+    return why;
+}
+
 void FileOps::setExecutable(const QStringList &paths, bool on) {
     // A copy still being written takes its source's mode once it's done.
     if (paths.isEmpty() || !idle())
         return;
     QStringList changed, failures;
-    const auto fail = [&](const QString &path, int why) {
-        failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), QString::fromLocal8Bit(strerror(why)));
-    };
     for (const QString &path : paths) {
-        // Looked at and changed through one handle, so a link put anywhere
-        // in the path after the menu opened can't send the change elsewhere.
-        const int fd = ::open(QFile::encodeName(path).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
-        struct stat st;
-        // One gone or out of reach since the menu opened says why; a
-        // folder, link or someone else's file is just left alone.
-        if (fd < 0 || ::fstat(fd, &st) != 0) {
-            fail(path, errno);
-            if (fd >= 0)
-                ::close(fd);
-            continue;
-        }
-        if (!S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
-            ::close(fd);
-            continue;
-        }
+        bool skipped = false;
         // Whoever may read it may run it, so a file kept private stays so;
         // off, no one may.
-        const mode_t read = st.st_mode & (S_IRUSR | S_IRGRP | S_IROTH);
-        const mode_t mode = on ? (st.st_mode | read >> 2) : (st.st_mode & ~(S_IXUSR | S_IXGRP | S_IXOTH));
-        // fchmod() can't take an O_PATH handle; its /proc link can be changed.
-        const bool done = ::chmod(("/proc/self/fd/" + QByteArray::number(fd)).constData(), mode & 07777) == 0;
-        const int why = errno;
-        ::close(fd);
-        if (done)
+        const int why = rewriteMode(path, true, [on](mode_t mode) {
+            const mode_t read = mode & (S_IRUSR | S_IRGRP | S_IROTH);
+            return on ? (mode | read >> 2) : (mode & ~(S_IXUSR | S_IXGRP | S_IXOTH));
+        }, &skipped);
+        if (why != 0)
+            failures << tr("%1 (%2)").arg(QFileInfo(path).fileName(), QString::fromLocal8Bit(strerror(why)));
+        else if (!skipped)
             changed << path;
-        else
-            fail(path, why);
     }
     if (!changed.isEmpty())
         emit modesChanged(changed);
     if (!failures.isEmpty())
         emit failed((on ? tr("Couldn't make %1 executable.") : tr("Couldn't make %1 not executable."))
                         .arg(QLocale().createSeparatedList(failures)));
+}
+
+bool FileOps::setPermissions(const QString &path, int mode) {
+    bool skipped = false;
+    const int why = rewriteMode(path, false, [mode](mode_t old) { return (old & ~mode_t(0777)) | (mode & 0777); }, &skipped);
+    if (why != 0) {
+        emit failed(tr("Couldn't change the permissions of %1 (%2).").arg(QFileInfo(path).fileName(), QString::fromLocal8Bit(strerror(why))));
+        return false;
+    }
+    if (skipped)
+        return false;
+    emit modesChanged({path});
+    return true;
+}
+
+QVariantMap FileOps::properties(const QString &path) const {
+    struct stat st;
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+        return {};
+    const QFileInfo info(path);
+    const bool link = S_ISLNK(st.st_mode);
+    const bool folder = S_ISDIR(st.st_mode);
+    QMimeDatabase mimes;
+    const QMimeType type = folder ? mimes.mimeTypeForName("inode/directory")
+                         : link ? mimes.mimeTypeForName("inode/symlink") : mimes.mimeTypeForFile(path);
+    const passwd *user = ::getpwuid(st.st_uid);
+    const group *owners = ::getgrgid(st.st_gid);
+    const bool ours = st.st_uid == ::geteuid() || ::geteuid() == 0;
+    return {
+        {"name", info.fileName().isEmpty() ? path : info.fileName()},
+        {"path", path},
+        {"folder", info.absolutePath()},
+        {"mime", type.name()},
+        {"type", type.comment()},
+        {"isDir", folder},
+        {"isLink", link},
+        {"linkTarget", link ? info.symLinkTarget() : QString()},
+        {"size", S_ISREG(st.st_mode) ? qint64(st.st_size) : qint64(-1)},
+        {"mode", int(st.st_mode & 0777)},
+        {"owner", user ? QString::fromLocal8Bit(user->pw_name) : QString::number(st.st_uid)},
+        {"group", owners ? QString::fromLocal8Bit(owners->gr_name) : QString::number(st.st_gid)},
+        {"modified", QDateTime::fromSecsSinceEpoch(st.st_mtime)},
+        {"accessed", QDateTime::fromSecsSinceEpoch(st.st_atime)},
+        {"created", info.birthTime()},
+        // Permissions are the owner's to change, and a link has none of its own.
+        {"canChange", ours && !link && !inTrash(path)},
+        {"canRun", ours && S_ISREG(st.st_mode) && !inTrash(path)},
+        {"runs", bool(st.st_mode & S_IXUSR)},
+    };
+}
+
+void FileOps::stopMeasuring() {
+    if (m_measuring)
+        m_measuring->store(true);
+    m_measuring.reset();
+}
+
+void FileOps::measure(const QString &path) {
+    stopMeasuring();
+    auto stop = std::make_shared<std::atomic_bool>(false);
+    m_measuring = stop;
+    QPointer<FileOps> self(this);
+    (void)QtConcurrent::run([self, stop, path] {
+        qint64 files = 0, folders = 0, bytes = 0;
+        // Links are counted, never followed, so a loop can't run forever.
+        QDirIterator walk(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                          QDirIterator::Subdirectories);
+        while (walk.hasNext() && !stop->load()) {
+            walk.next();
+            const QFileInfo entry = walk.fileInfo();
+            if (entry.isDir() && !entry.isSymLink()) {
+                ++folders;
+            } else {
+                ++files;
+                if (!entry.isSymLink())
+                    bytes += entry.size();
+            }
+        }
+        if (stop->load())
+            return;
+        QMetaObject::invokeMethod(qApp, [self, path, files, folders, bytes] {
+            if (self)
+                emit self->measured(path, files, folders, bytes);
+        }, Qt::QueuedConnection);
+    });
+}
+
+bool FileOps::canRunProgram(const QString &path) const {
+    struct stat st;
+    const QByteArray name = QFile::encodeName(path);
+    return ::stat(name.constData(), &st) == 0 && S_ISREG(st.st_mode) && ::access(name.constData(), X_OK) == 0
+           && !inTrash(path);
+}
+
+void FileOps::runProgram(const QString &path) {
+    const QFileInfo info(path);
+    if (!canRunProgram(path)) {
+        emit failed(tr("%1 isn't a program that can run.").arg(info.fileName()));
+        return;
+    }
+    if (!QProcess::startDetached(info.absoluteFilePath(), {}, info.absolutePath()))
+        emit failed(tr("Couldn't run %1.").arg(info.fileName()));
+}
+
+void FileOps::createLink(const QStringList &paths) {
+    QStringList failures;
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        const QString folder = info.absolutePath();
+        if (inTrash(path) || !QFileInfo(folder).isWritable()) {
+            failures << info.fileName();
+            continue;
+        }
+        // Beside the original, named for it, and never over anything.
+        const QString name = freeName(folder, tr("Link to %1").arg(info.fileName()));
+        if (!QFile::link(info.absoluteFilePath(), QDir(folder).filePath(name)))
+            failures << info.fileName();
+    }
+    if (!failures.isEmpty())
+        emit failed(tr("Couldn't make a link to %1.").arg(QLocale().createSeparatedList(failures)));
+}
+
+QString FileOps::folderPath(const QString &text) const {
+    QString path = text.trimmed();
+    if (path == "~" || path.startsWith("~/"))
+        path = QDir::homePath() + path.mid(1);
+    if (!path.startsWith('/'))
+        return {};
+    path = QDir::cleanPath(path);
+    return QFileInfo(path).isDir() && !inTrash(path) ? path : QString();
+}
+
+void FileOps::transfer(const QStringList &paths, const QString &folder, bool move) {
+    if (paths.isEmpty())
+        return;
+    if (!QFileInfo(folder).isDir() || inTrash(folder)) {
+        emit failed(tr("Files can't be put here."));
+        return;
+    }
+    transferOrQueue(paths, folder, move ? Move : Copy, false);
 }
 
 bool FileOps::isExtractableName(const QString &path) {

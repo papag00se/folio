@@ -2,6 +2,7 @@
 
 #include <QCache>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QStringList>
 #include <QTimer>
@@ -19,6 +20,8 @@ class FileOps;
 // breadcrumbs, back/forward history, and the actions that leave the folder
 // (opening files and plugins' items, mounting other machines, running
 // plugins' actions).
+class QLocalServer;
+
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(FolderModel *folder READ folder CONSTANT)
@@ -149,6 +152,11 @@ public:
     void previewSaid(const QString &line);
     // Ctrl+N: another window, on the folder this one shows.
     Q_INVOKABLE void newWindow();
+    // A window of its own at a folder.
+    Q_INVOKABLE void newWindowAt(const QString &path);
+    // Asks the window showing this backend for the Properties of an item
+    // (as the file manager D-Bus interface does).
+    Q_INVOKABLE void showProperties(const QString &path);
     // In a file chooser, opening a file picks it (chosen) rather than opening
     // it in its app, and there are no other windows to open.
     void setChoosing(bool choosing) { m_choosing = choosing; }
@@ -160,8 +168,10 @@ public:
     // now on as it moves, until another pane asks for it. Views and servers
     // aren't local folders and leave it where it was.
     Q_INVOKABLE void keepWorkingDirectory();
-    // Opens another Folio window as root, in `path`, and says whether it was started.
-    // pkexec asks through the desktop's polkit agent; with none, sudo asks in a terminal.
+    // Starts a root Folio in `path` and says whether it was started. When its
+    // window is up it says so (`rootOpened`), so the one asking can close, and
+    // the user keeps one window. pkexec asks through the desktop's polkit
+    // agent; with none, sudo asks in a terminal.
     Q_INVOKABLE bool openAsRoot(const QString &path);
     Q_INVOKABLE bool runningAsRoot() const;
 
@@ -180,6 +190,8 @@ public:
     static QString serverAddress(const QString &text, QString *problem = nullptr);
 
 signals:
+    // The root Folio started by openAsRoot has its window on screen.
+    void rootOpened();
     void sortsChanged();
     void pathChanged();
     void placeChanged();
@@ -192,6 +204,7 @@ signals:
     void navigatingChanged();
     void historyChanged();
     void newWindowRequested(const QString &path);
+    void propertiesRequested(const QString &path);
     void chosen(const QString &path);
     void selectRequested(const QString &name);
     // The preview moved to `path`, in the folder shown or a folder opened in
@@ -203,6 +216,7 @@ signals:
     void activateRequested();
 
 private:
+    QPointer<QLocalServer> m_handoff;
     enum class Arrival { First, Unselected, Picked, LeftBehind };
 
     static QString gvfsRoot();

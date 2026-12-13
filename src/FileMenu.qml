@@ -3,9 +3,10 @@ import QtQuick
 // The right-click menu. On an item: Open, Open With (each app that can, and
 // any other that takes a file or a folder), Preview, Rename, Duplicate,
 // Copy, Cut, Paste Into, Copy Path, Compress, Extract (for archives), Make
-// Executable (for one's own files), Burn (for disk images), plugins' own
-// actions for it, Share (whatever plugins offer for it), Pin, Terminal,
-// Trash. On empty space: Undo, Paste, New Folder,
+// Executable (for one's own files), Run as Program (for what runs), Create
+// Link, Copy To and Move To, Open in New Window (for a folder), Burn (for
+// disk images), plugins' own actions for it, Share (whatever plugins offer
+// for it), Pin, Terminal, Trash, Delete Permanently, Properties. On empty space: Undo, Paste, New Folder,
 // Copy Path, Terminal, hidden files. In the trash: Restore, Empty Trash and
 // Delete…, without the entries that change files or plugins' actions. On a
 // plugin's item: Open, and nothing for files. Entries show their keys, so
@@ -29,6 +30,13 @@ FolioMenu {
     signal openWithRequested(string path, string mime)
     // A disk image, and the drive (from fileOps.burnTargets) to burn it to.
     signal burnRequested(string path, var drive)
+    // Properties of an item, or of the folder shown on empty space.
+    signal propertiesRequested(string path)
+    // A program to run, after asking.
+    signal runRequested(string path)
+    // Where to copy or move items that the menu's own list didn't have.
+    signal otherFolderRequested(var paths, bool move)
+    signal copyToRequested(var paths, string folder, bool move)
     // In the trash the menu is about getting things back, or letting go.
     readonly property bool trashView: fileOps.inTrash(folder)
     // Plugins' views list items, which only open.
@@ -65,6 +73,10 @@ FolioMenu {
     // whether they all run now, asked as the menu opens.
     property bool canRun: false
     property bool runs: false
+    // A single file that can run as a program, and the places the items
+    // could be copied or moved to: Home, pinned folders and drives.
+    property bool canRunProgram: false
+    property var destinations: []
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard,
     // Alt+Return) beside the item it's about. When opened via Shift+F10,
@@ -90,6 +102,8 @@ FolioMenu {
         burnTargets = canBurn ? fileOps.burnTargets(target.path) : []
         canRun = forItem && forFiles && !trashView && fileOps.canSetExecutable(paths)
         runs = canRun && fileOps.executable(paths)
+        canRunProgram = forItem && forFiles && !trashView && !forFolder && !forSelection && fileOps.canRunProgram(target.path)
+        destinations = forItem && forFiles && !trashView ? destinationList() : []
         // Submenus (Open With, Share, Burn) show only when they apply.
         // Menu makes their entries itself, so they're set here rather than
         // bound where they're declared. A plugin's own submenus are made
@@ -99,9 +113,20 @@ FolioMenu {
             if (entry && entry.subMenu)
                 entry.shown = entry.subMenu === shareMenu ? canShare
                             : entry.subMenu === burnMenu ? canBurn
-                            : entry.subMenu === openWithMenu ? canOpenWith : true
+                            : entry.subMenu === openWithMenu ? canOpenWith
+                            : entry.subMenu === copyToMenu || entry.subMenu === moveToMenu ? destinations.length > 0 : true
         }
         openAt(near, at)
+    }
+
+    function destinationList() {
+        const found = [{ name: qsTr("Home"), path: places.home }]
+        for (const pin of places.pinned)
+            found.push({ name: pin.name, path: pin.path })
+        for (const drive of places.devices)
+            if (drive.path)
+                found.push({ name: drive.name, path: drive.path })
+        return found.filter((place, i) => found.findIndex(other => other.path === place.path) === i)
     }
 
     // Names the change it undoes ("Undo Rename"), whichever window made it.
@@ -157,6 +182,11 @@ FolioMenu {
         }
     }
     FolioMenuItem {
+        shown: fileMenu.forFolder && fileMenu.forFiles && !fileMenu.trashView
+        text: qsTr("Open in New Window")
+        onTriggered: backend.newWindowAt(fileMenu.target.path)
+    }
+    FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Preview")
         keys: "Space"
@@ -188,6 +218,11 @@ FolioMenu {
         onTriggered: fileOps.duplicate(fileMenu.target.path)
     }
     FolioMenuItem {
+        shown: !fileMenu.trashView && fileMenu.forItem && fileMenu.forFiles
+        text: qsTr("Create Link")
+        onTriggered: fileOps.createLink(fileMenu.paths)
+    }
+    FolioMenuItem {
         shown: fileMenu.forItem && fileMenu.forFiles
         text: qsTr("Copy")
         keys: "Ctrl+C"
@@ -212,6 +247,26 @@ FolioMenu {
         keys: "Ctrl+Shift+C"
         onTriggered: fileOps.yank(fileMenu.forItem ? fileMenu.paths : [fileMenu.folder])
     }
+    // The places the items can go without picking a folder, and any other.
+    component DestinationMenu: FolioMenu {
+        id: destinationMenu
+        required property bool move
+        Repeater {
+            model: fileMenu.destinations
+            FolioMenuItem {
+                required property var modelData
+                text: modelData.name
+                onTriggered: fileMenu.copyToRequested(fileMenu.paths, modelData.path, destinationMenu.move)
+            }
+        }
+        MenuLine { }
+        FolioMenuItem {
+            text: qsTr("Other Folder…")
+            onTriggered: fileMenu.otherFolderRequested(fileMenu.paths, destinationMenu.move)
+        }
+    }
+    DestinationMenu { id: copyToMenu; title: qsTr("Copy To"); move: false }
+    DestinationMenu { id: moveToMenu; title: qsTr("Move To"); move: true }
     FolioMenuItem {
         shown: !fileMenu.forItem && !fileMenu.trashView
         text: qsTr("New Folder")
@@ -237,6 +292,11 @@ FolioMenu {
         shown: fileMenu.canRun
         text: fileMenu.runs ? qsTr("Make Not Executable") : qsTr("Make Executable")
         onTriggered: fileOps.setExecutable(fileMenu.paths, !fileMenu.runs)
+    }
+    FolioMenuItem {
+        shown: fileMenu.canRunProgram
+        text: qsTr("Run as Program…")
+        onTriggered: fileMenu.runRequested(fileMenu.target.path)
     }
     // Each USB stick or SD card the image could go on, those too small for
     // it listed but greyed out. Asked before anything's erased.
@@ -337,11 +397,25 @@ FolioMenu {
         keys: "Ctrl+H"
         onTriggered: backend.folder.showHidden = !backend.folder.showHidden
     }
+    // Of the item, or of the folder on empty space.
+    FolioMenuItem {
+        shown: fileMenu.forFiles
+        text: qsTr("Properties")
+        onTriggered: fileMenu.propertiesRequested(fileMenu.forItem ? fileMenu.target.path : fileMenu.folder)
+    }
     MenuLine { shown: fileMenu.forItem && fileMenu.forFiles }
     // Moving to the trash and deleting for good are two things: Trash
     // (Delete) moves it there, where Restore in any file manager brings it
     // back, and with Shift held it becomes Delete… (Shift+Delete), which
     // deletes for good after asking. In the trash there's only the second.
+    // Delete Permanently… is the same, as an entry of its own while Shift
+    // isn't held, so the menu says it without the key.
+    FolioMenuItem {
+        shown: fileMenu.forItem && fileMenu.forFiles && !fileMenu.trashView && !fileMenu.shifted
+        text: qsTr("Delete Permanently…")
+        keys: "Shift+Delete"
+        onTriggered: fileMenu.deleteRequested(fileMenu.paths)
+    }
     FolioMenuItem {
         readonly property bool forGood: fileMenu.shifted || fileMenu.trashView
         shown: fileMenu.forItem && fileMenu.forFiles
