@@ -5762,6 +5762,80 @@ private slots:
         QVERIFY(!child("allowRunning")->isVisible());
     }
 
+    void propertiesDialogShowsAudioAndVideoMetadata()
+    {
+        if (QStandardPaths::findExecutable("ffmpeg").isEmpty())
+            QSKIP("ffmpeg is needed to make media fixtures");
+        QTemporaryDir dir;
+        const QString audio = dir.filePath("song #1.wav"), video = dir.filePath("clip.mp4"), broken = dir.filePath("broken.mp4");
+        auto makeMedia = [](const QStringList &args) {
+            QProcess process;
+            process.start("ffmpeg", QStringList({"-v", "error", "-y"}) + args);
+            return process.waitForFinished(20000) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+        };
+        QVERIFY(makeMedia({"-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-metadata", "title=Test Song", audio}));
+        QVERIFY(makeMedia({"-f", "lavfi", "-i", "color=size=160x120:rate=25:duration=2", "-c:v", "mpeg4", "-metadata", "title=Test Clip", video}));
+        write(broken, "not a video");
+        Theme theme(dir.filePath("theme"));
+        FileOps fileOps;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("fileOps", &fileOps);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", "en"}});
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 700; visible: true
+                PropertiesDialog { id: dialog; objectName: "dialog"; anchors.fill: parent }
+                function open(path) { dialog.open(path) }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/PropertiesTest.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        auto *win = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(QTest::qWaitForWindowExposed(win));
+        auto *dialog = win->findChild<QQuickItem *>("dialog");
+        auto *tab = win->findChild<QQuickItem *>("mediaTab");
+        QVERIFY(dialog && tab);
+        auto open = [&](const QString &path) { QMetaObject::invokeMethod(win, "open", Q_ARG(QVariant, path)); };
+        auto click = [&](QQuickItem *item) {
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+        auto value = [&](const QString &label) {
+            auto *item = findVisibleItem(win->contentItem(), [&](QQuickItem *candidate) { return candidate->objectName() == "mediaValue-" + label; });
+            return item ? item->property("text").toString() : QString();
+        };
+
+        open(audio);
+        QTRY_VERIFY(tab->isVisible());
+        QTest::qWait(200); // Let the dialog's layout settle before targeting its tab.
+        click(tab);
+        QTRY_VERIFY(dialog->property("mediaTab").toBool());
+        QTRY_COMPARE(value("Title"), QStringLiteral("Test Song"));
+        QCOMPARE(win->findChild<QObject *>("mediaPlayer")->property("playbackState").toInt(), 0); // Stopped, not playing.
+        QTRY_COMPARE(value("Duration"), QStringLiteral("0:02"));
+        QVERIFY(!value("Audio codec").isEmpty());
+        QVERIFY(value("Video codec").isEmpty());
+
+        open(video);
+        QVERIFY(!dialog->property("mediaTab").toBool());
+        click(tab);
+        QTRY_COMPARE(value("Title"), QStringLiteral("Test Clip"));
+        QTRY_COMPARE(value("Duration"), QStringLiteral("0:02"));
+        QTRY_VERIFY(value("Resolution").contains("160"));
+        QVERIFY(!value("Video codec").isEmpty());
+        QVERIFY(value("Audio codec").isEmpty());
+
+        open(broken);
+        click(tab);
+        QTRY_VERIFY(findVisibleItem(win->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == QLatin1String("Media information could not be read.");
+        }));
+        open(dir.path());
+        QVERIFY(!tab->isVisible());
+    }
+
     void rootButtonReopensFolioAsRootInTheFolderShown()
     {
         QTemporaryDir dir, tools;

@@ -1620,6 +1620,7 @@ QVariantMap FileOps::properties(const QString &path) const {
     return {
         {"name", info.fileName().isEmpty() ? path : info.fileName()},
         {"path", path},
+        {"url", QUrl::fromLocalFile(info.absoluteFilePath())},
         {"folder", info.absolutePath()},
         {"mime", type.name()},
         {"type", type.comment()},
